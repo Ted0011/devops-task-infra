@@ -1,0 +1,47 @@
+- name: Install K3s and Helm
+  hosts: k8s
+  become: true
+  vars:
+    kube_user: "{{ ansible_facts['env']['SUDO_USER'] }}"
+    kube_home: "/home/{{ kube_user }}"
+  tasks:
+    - name: Download the K3s install script
+      ansible.builtin.get_url:
+        url: https://get.k3s.io
+        dest: /tmp/k3s-install.sh
+        mode: "0755"
+
+    - name: Install K3s
+      ansible.builtin.command: /tmp/k3s-install.sh
+      environment:
+        INSTALL_K3S_CHANNEL: stable
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for the node to be Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=30s
+      register: node
+      retries: 10
+      delay: 10
+      until: node.rc == 0
+      changed_when: false
+
+    - name: Create .kube directory
+      ansible.builtin.file:
+        path: "{{ kube_home }}/.kube"
+        state: directory
+        owner: "{{ kube_user }}"
+        mode: "0700"
+
+    - name: Copy kubeconfig for the user
+      ansible.builtin.copy:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "{{ kube_home }}/.kube/devops-task.yaml"
+        remote_src: true
+        owner: "{{ kube_user }}"
+        mode: "0600"
+
+    - name: Install Helm
+      ansible.builtin.command: snap install helm --classic
+      args:
+        creates: /snap/bin/helm
