@@ -1,0 +1,57 @@
+- name: Install Argo CD and configure repository access
+  hosts: k8s
+  vars:
+    kubeconfig: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/devops-task.yaml"
+    argocd_chart_version: "10.20.9"
+    github_user: Ted0011
+    github_token: "{{ lookup('ansible.builtin.env', 'GITHUB_TOKEN') }}"
+    repos:
+      - devops-task-infra
+      - devops-task-gitops
+  environment:
+    KUBECONFIG: "{{ kubeconfig }}"
+  tasks:
+    - name: Check that GITHUB_TOKEN is set
+      ansible.builtin.assert:
+        that: github_token | length > 0
+        fail_msg: Export GITHUB_TOKEN before running this playbook.
+
+    - name: Download the Argo CD chart
+      ansible.builtin.get_url:
+        url: "https://github.com/argoproj/argo-helm/releases/download/argo-cd-{{ argocd_chart_version }}/argo-cd-{{ argocd_chart_version }}.tgz"
+        dest: "/tmp/argo-cd-{{ argocd_chart_version }}.tgz"
+        mode: "0644"
+        timeout: 120
+      register: chart
+      retries: 5
+      delay: 15
+      until: chart is succeeded
+
+    - name: Install Argo CD with Helm
+      ansible.builtin.command: >
+        /snap/bin/helm upgrade --install argocd /tmp/argo-cd-{{ argocd_chart_version }}.tgz
+        --namespace argocd --create-namespace
+        --set dex.enabled=false
+        --set notifications.enabled=false
+        --wait --timeout 10m
+
+    - name: Add GitHub repository credentials
+      ansible.builtin.command: k3s kubectl apply -f -
+      args:
+        stdin: "{{ secret | to_json }}"
+      vars:
+        secret:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "repo-{{ item }}"
+            namespace: argocd
+            labels:
+              argocd.argoproj.io/secret-type: repository
+          stringData:
+            type: git
+            url: "https://github.com/{{ github_user }}/{{ item }}.git"
+            username: "{{ github_user }}"
+            password: "{{ github_token }}"
+      loop: "{{ repos }}"
+      no_log: true
